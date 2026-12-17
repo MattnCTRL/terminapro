@@ -34,29 +34,7 @@ public enum TerminalBridge {
     }
 
     public static func run(_ script: String, timeout: TimeInterval = 8) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        try process.run()
-
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-        let outData = out.fileHandleForReading.readDataToEndOfFile()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        deadline.cancel()
-
-        if process.terminationReason == .uncaughtSignal { throw BridgeError.timedOut }
-        guard process.terminationStatus == 0 else {
-            let message = String(data: errData, encoding: .utf8) ?? ""
-            if message.contains("-1743") || message.contains("Not authorized") { throw BridgeError.notAuthorized }
-            throw BridgeError.failed(message.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return String(data: outData, encoding: .utf8) ?? ""
+        try ScriptHost.shared.run(script, timeout: timeout)
     }
 
     static func quoted(_ s: String) -> String {
@@ -169,7 +147,11 @@ public enum TerminalBridge {
 
     static func windowIDs() -> [Int] {
         guard isTerminalRunning,
-              let out = try? run("tell application \"Terminal\" to get id of windows") else { return [] }
+              let out = try? run("""
+              set AppleScript's text item delimiters to ","
+              tell application "Terminal" to set ids to id of windows
+              return ids as text
+              """) else { return [] }
         return out.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
     }
 
