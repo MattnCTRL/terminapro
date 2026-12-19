@@ -38,6 +38,18 @@ public enum WindowPlan {
     }
 }
 
+/// A window to move, if it is still at `from`.
+public struct WindowMove: Equatable, Sendable {
+    public var windowID: Int
+    public var from, to: StageFrame
+
+    public init(windowID: Int, from: StageFrame, to: StageFrame) {
+        self.windowID = windowID
+        self.from = from
+        self.to = to
+    }
+}
+
 /// Divides up the room to the right of the shared spot.
 public enum FanOut {
     static let gap = 8

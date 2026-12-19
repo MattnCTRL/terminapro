@@ -767,7 +767,7 @@ private struct RowClick: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(GeometryReader { row in
-                Color.clear.onAppear { size = row.size }.onChange(of: row.size) { size = $0 }
+                Color.clear.onAppear { size = row.size }.onChange(of: row.size) { _, new in size = new }
             })
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onEnded { drag in

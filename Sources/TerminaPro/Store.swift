@@ -16,6 +16,8 @@ enum Prefs {
     static let minimizeOthers = "minimizeOthers"
     static let keepBusyUp = "keepBusyUp"
     static let fanOut = "fanOut"
+    static let spot = "spotWindow"
+    static let beside = "besideWindows"
     static let appliedStyles = "appliedStyles"
     static let styleStamps = "styleStamps"
     static let locked = "lockedSessions"
@@ -127,9 +129,19 @@ final class Store: NSObject, ObservableObject {
     var stageProvider: () -> StageFrame? = { nil }
     /// The right edge of the screen the sidebar is on.
     var edgeProvider: () -> Int? = { nil }
-    /// The window last put on the shared spot, and the ones laid out beside it.
-    private var spot: Int?
-    private var beside: [Int] = []
+    /// The window last put on the shared spot, and the ones laid out beside it. Kept, so that
+    /// restarting the app does not shuffle them.
+    private var spot: Int? = UserDefaults.standard.object(forKey: Prefs.spot) as? Int {
+        didSet { if spot != oldValue { UserDefaults.standard.set(spot, forKey: Prefs.spot) } }
+    }
+    private var beside: [Int] = UserDefaults.standard.array(forKey: Prefs.beside) as? [Int] ?? [] {
+        didSet { if beside != oldValue { UserDefaults.standard.set(beside, forKey: Prefs.beside) } }
+    }
+    /// The room the windows were last laid out in.
+    private var room: Room?
+    private struct Room: Equatable { var stage: StageFrame, edge: Int }
+    /// Counts picks, so a check on one can tell when another has replaced it.
+    private var picks = 0
 
     private let queue = DispatchQueue(label: "terminapro.scan", qos: .utility)
     private let files = ClaudeFiles()
@@ -364,6 +376,7 @@ final class Store: NSObject, ObservableObject {
     private func fanOut(choosing target: Int?, stage: StageFrame?) -> [Int: StageFrame] {
         defer { spot = target }
         let d = UserDefaults.standard
+        if let stage, let edge = edgeProvider() { room = Room(stage: stage, edge: edge) }
         guard let stage, let edge = edgeProvider(),
               [Prefs.minimizeOthers, Prefs.keepBusyUp, Prefs.fanOut].allSatisfy(d.bool(forKey:)) else {
             beside = []
@@ -380,9 +393,56 @@ final class Store: NSObject, ObservableObject {
         let stage = self.stage
         let minimize = windowsToMinimize(choosing: s.windowID)
         let place = fanOut(choosing: s.windowID, stage: stage)
+        picks += 1
+        let pick = picks
+        let jump = { try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize, place: place) }
+        AppDelegate.log("picked \(s.slot), \(s.activity.label.lowercased())\(s.miniaturized ? ", minimized" : "")")
         perform {
-            try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize, place: place)
+            let began = Date()
+            try jump()
+            let took = Int(Date().timeIntervalSince(began) * 1000)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.check(pick, s, took: took, again: jump) }
         }
+    }
+
+    /// Makes sure a picked window really came up, and brings it up again if it did not.
+    private func check(_ pick: Int, _ s: Session, took: Int, again: @escaping () throws -> Void) {
+        guard pick == picks else { return }
+        perform {
+            let first = try TerminalBridge.standing(windowID: s.windowID)
+            AppDelegate.log("  \(s.slot) is \(first.rawValue) after \(took) ms")
+            guard first == .minimized else { return }
+            try again()
+            usleep(700_000)
+            let second = try TerminalBridge.standing(windowID: s.windowID)
+            AppDelegate.log("  tried \(s.slot) again: \(second.rawValue)")
+            if second == .minimized {
+                DispatchQueue.main.async { self.notice = "\(s.project) would not come up. Click its window in the Dock." }
+            }
+        }
+    }
+
+    /// Moves the session windows when the room for them changes, as when the Dock arrives on
+    /// this display. Only windows still where they were put are moved, and never locked ones.
+    func refit() {
+        guard let stage, let edge = edgeProvider() else { return }
+        let new = Room(stage: stage, edge: edge)
+        defer { room = new }
+        guard let old = room, old != new else { return }
+        var moves: [WindowMove] = []
+        let before = FanOut.frames(count: beside.count, beside: old.stage, right: old.edge)
+        let after = FanOut.frames(count: beside.count, beside: new.stage, right: new.edge)
+        let up = Set(sessions.filter { !$0.miniaturized }.map(\.windowID))
+            .subtracting(sessions.filter { locked.contains($0.tty) }.map(\.windowID))
+        for window in up.sorted() {
+            let i = beside.firstIndex(of: window)
+            moves.append(WindowMove(windowID: window,
+                                    from: i.flatMap { $0 < before.count ? before[$0] : nil } ?? old.stage,
+                                    to: i.flatMap { $0 < after.count ? after[$0] : nil } ?? new.stage))
+        }
+        guard !moves.isEmpty else { return }
+        AppDelegate.log("the room changed: bottom \(old.stage.bottom) to \(new.stage.bottom), top \(old.stage.top) to \(new.stage.top)")
+        perform { try TerminalBridge.move(moves) }
     }
 
     func jump(slot: Int) {

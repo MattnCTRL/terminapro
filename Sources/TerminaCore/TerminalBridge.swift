@@ -117,6 +117,42 @@ public enum TerminalBridge {
         """)
     }
 
+    public enum Standing: String, Sendable { case front = "in front", behind = "up but not in front", minimized, gone }
+
+    /// Where a window is now.
+    public static func standing(windowID: Int) throws -> Standing {
+        let answer = try run("""
+        tell application "Terminal"
+            if not (exists window id \(windowID)) then return "gone"
+            if miniaturized of window id \(windowID) then return "minimized"
+            if id of front window is \(windowID) then return "in front"
+            return "up but not in front"
+        end tell
+        """)
+        return Standing(rawValue: answer) ?? .gone
+    }
+
+    /// Moves each window that is still where it was put. Terminal may round a size, so a
+    /// point or two either way counts as the same place.
+    public static func move(_ moves: [WindowMove]) throws {
+        let lines = moves.filter { $0.from != $0.to }.map { move in
+            """
+                try
+                    set b to bounds of window id \(move.windowID)
+                    set f to \(move.from.literal)
+                    set same to not (miniaturized of window id \(move.windowID))
+                    repeat with i from 1 to 4
+                        set d to (item i of b) - (item i of f)
+                        if d > 2 or d < -2 then set same to false
+                    end repeat
+                    if same then set bounds of window id \(move.windowID) to \(move.to.literal)
+                end try
+            """
+        }
+        guard !lines.isEmpty else { return }
+        _ = try run("tell application \"Terminal\"\n\(lines.joined(separator: "\n"))\nend tell")
+    }
+
     /// Stacks the given windows on the stage, so only the front one shows.
     public static func tidy(windowIDs: [Int], stage: StageFrame) throws {
         guard !windowIDs.isEmpty else { return }

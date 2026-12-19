@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotKeys = HotKeys()
     private var cancellables: Set<AnyCancellable> = []
     private var hiddenByUser = false
+    /// The display the Dock was last seen on.
+    private var dockHome: CGRect?
     private var watchdog: Timer?
     private var strandedChecks = 0
 
@@ -107,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self, selector: #selector(rebuildPanel), name: AppDelegate.rebuildRequested, object: nil)
         let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             self?.rescueStrandedPanel()
-            self?.followTopBar()
+            self?.followRoom()
         }
         RunLoop.main.add(t, forMode: .common)
         watchdog = t
@@ -164,13 +166,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The part of the screen the sidebar and the session windows share: clear of the menu
     /// bar, the Dock, and any bar another app keeps under the menu bar.
     private var usableFrame: NSRect? {
+        let screens = NSScreen.screens
         guard let screen else { return nil }
-        var usable = screen.visibleFrame
+        let windows = ListedWindow.onScreen()
+        let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        // The Dock has no window while a full-screen app hides it; it is then where it last was.
+        dockHome = dock.flatMap {
+            DockSpace.home(windows: windows, dockPID: Int($0.processIdentifier), displays: screens.map(\.frame))
+        } ?? dockHome
+        var usable = DockSpace.visible(0, of: screens.map { .init(frame: $0.frame, visible: $0.visibleFrame) }, home: dockHome)
         let full = screen.frame
         usable.size.height -= TopBar.depth(
             screen: CGRect(x: full.minX, y: 0, width: full.width, height: full.height),
             menuBarBottom: full.maxY - usable.maxY,
-            windows: ListedWindow.onScreen(),
+            windows: windows,
             excluding: Int(ProcessInfo.processInfo.processIdentifier))
         return usable
     }
@@ -184,10 +193,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.setFrame(frame, display: true, animate: animated)
     }
 
-    /// Nothing announces another app's bar coming or going, so the sidebar checks.
-    private func followTopBar() {
-        guard shouldShowPanel, screenIsInUse, let frame = panelFrame, frame != panel.frame else { return }
-        panel.setFrame(frame, display: true)
+    /// Nothing announces the Dock changing displays, or another app's bar coming or going, so
+    /// the sidebar checks, and the session windows move with it.
+    private func followRoom() {
+        guard shouldShowPanel, screenIsInUse, let frame = panelFrame else { return }
+        if frame != panel.frame { panel.setFrame(frame, display: true) }
+        store.refit()
     }
 
     /// A screen was added, removed or rearranged. The window server can leave the old
@@ -221,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if shouldShowPanel {
-            followTopBar()
+            followRoom()
             panel.orderFrontRegardless()
         } else {
             panel.orderOut(nil)

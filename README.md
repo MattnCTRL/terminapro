@@ -76,8 +76,11 @@ minimizes the others. Nothing is closed.
 
 Sessions that are still working stay up and fan out to the right of it, so you can watch
 them. Pick one and it trades places with the window on the spot. With more than fit side by
-side, the columns split into rows; with no room at all, they wait behind the spot. Windows
-only move when you pick a session, so one that finishes stays where it is until then.
+side, the columns split into rows; with no room at all, they wait behind the spot. One that
+finishes stays where it is until you next pick a session.
+
+If the Dock moves to this display, or leaves it, the sidebar and the session windows resize
+to suit within a few seconds. Windows you have moved yourself are left alone.
 
 A locked session is never minimized or moved out of the way: it stays where you put it. All
 of this can be turned off in Settings.
