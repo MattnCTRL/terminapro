@@ -335,6 +335,7 @@ final class Store: NSObject, ObservableObject {
             } catch BridgeError.notAuthorized {
                 DispatchQueue.main.async { self.needsPermission = true }
             } catch {
+                AppDelegate.log("a click did not go through: \(error)")
                 DispatchQueue.main.async { self.lastError = "\(error)" }
             }
             DispatchQueue.main.async { self.refresh() }

@@ -214,21 +214,40 @@ struct SidebarView: View {
         }
     }
 
-    /// Projects the person keeps coming back to.
+    /// Projects the person keeps coming back to. The heading stays when there is nothing under
+    /// it, and says why.
     @ViewBuilder private var pinnedSection: some View {
-        let pins = store.waitingPins
-        if !pins.isEmpty {
-            HStack(spacing: 5) {
-                Image(systemName: "pin.fill").font(.system(size: 8, weight: .bold))
-                Text("PINNED").font(.system(size: 8.5, weight: .semibold)).tracking(1.4)
+        let waiting = store.waitingPins
+        HStack(spacing: 5) {
+            Image(systemName: "pin.fill").font(.system(size: 8, weight: .bold))
+            Text("PINNED").font(.system(size: 8.5, weight: .semibold)).tracking(1.4)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.white.opacity(0.42))
+        .padding(.horizontal, 4)
+        .padding(.top, 12).padding(.bottom, 3)
+        ForEach(waiting, id: \.path) { pin in
+            PinnedRow(pin: pin, latest: store.history.latest(in: pin.path), store: store)
+        }
+        if waiting.isEmpty {
+            HStack(spacing: 7) {
+                Image(systemName: "pin").font(.system(size: 10, weight: .semibold))
+                Text(pinnedHint).font(.system(size: 10.5))
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(.white.opacity(0.42))
-            .padding(.horizontal, 4)
-            .padding(.top, 12).padding(.bottom, 3)
-            ForEach(pins, id: \.path) { pin in
-                PinnedRow(pin: pin, latest: store.history.latest(in: pin.path), store: store)
-            }
+            .foregroundStyle(.white.opacity(0.45))
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.13), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        }
+    }
+
+    private var pinnedHint: String {
+        switch store.history.pins.count {
+        case 0: return "Pin a project to keep it here"
+        case 1: return "Your pinned project is open above"
+        default: return "Your pinned projects are open above"
         }
     }
 
@@ -522,7 +541,10 @@ struct SessionRow: View {
                             .foregroundStyle(.white.opacity(0.35))
                             .help("Minimized")
                     }
-                    if let folder = session.cwd { StyleButton(folder: folder, project: session.project, store: store) }
+                    if let folder = session.cwd {
+                        StyleButton(folder: folder, project: session.project, store: store)
+                        PinToggle(folder: folder, project: session.project, store: store, height: 15)
+                    }
                     Spacer(minLength: 2)
                     if let up = session.uptime(now: store.now) {
                         Text(Format.duration(up))
@@ -558,24 +580,14 @@ struct SessionRow: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(session.isFront ? AnyShapeStyle(Brand.gradient) : AnyShapeStyle(Color.clear), lineWidth: 1.2)
         )
-        .contentShape(Rectangle())
-        .onTapGesture { store.jump(session) }
+        .onRowClick { store.jump(session) }
         .help(tooltip)
         .contextMenu { SessionMenu(session: session, store: store) }
     }
 
     private var lockButton: some View {
-        Button { store.toggleLock(session) } label: {
-            Image(systemName: locked ? "lock.fill" : "lock.open")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(locked ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.white.opacity(0.38)))
-                .frame(width: 22, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(locked ? AnyShapeStyle(Brand.gradient) : AnyShapeStyle(Color.white.opacity(0.06)))
-                )
-        }
-        .buttonStyle(.plain)
+        RowToggle(isOn: locked, on: "lock.fill", off: "lock.open", fill: AnyShapeStyle(Brand.gradient),
+                  label: (locked ? "Unlock " : "Lock ") + session.project) { store.toggleLock(session) }
         .help(locked ? "Locked open: this window stays up when you pick another session. Click to unlock."
                      : "Lock open: keep this window up when you pick another session")
     }
@@ -682,8 +694,7 @@ struct RailRow: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(session.isFront ? AnyShapeStyle(Brand.gradient) : AnyShapeStyle(Color.clear), lineWidth: 1.2)
             )
-            .contentShape(Rectangle())
-            .onTapGesture { store.jump(session) }
+            .onRowClick { store.jump(session) }
             .help(([session.project, session.title, session.activity.label]
                     + [Format.advice(health, session: session, now: store.now)].compactMap { $0 })
                 .filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -746,6 +757,70 @@ extension PastSession {
     }
 }
 
+/// Makes a whole row clickable the way a button is: the click counts if the pointer is still
+/// on the row when it is released. A tap gesture drops any click that drifts by 5 points,
+/// which hands do. Buttons and menus inside the row keep their own clicks.
+private struct RowClick: ViewModifier {
+    let action: () -> Void
+    @State private var size = CGSize.zero
+
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { row in
+                Color.clear.onAppear { size = row.size }.onChange(of: row.size) { size = $0 }
+            })
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
+                if CGRect(origin: .zero, size: size).contains(drag.location) { action() }
+            })
+    }
+}
+
+extension View {
+    func onRowClick(_ action: @escaping () -> Void) -> some View { modifier(RowClick(action: action)) }
+}
+
+/// A small switch on a row: filled when on, an outline when off.
+struct RowToggle: View {
+    let isOn: Bool
+    let on: String, off: String
+    let fill: AnyShapeStyle
+    let label: String
+    var height: CGFloat = 20
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isOn ? on : off)
+                .font(.system(size: height > 16 ? 10.5 : 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(isOn ? 1 : 0.38))
+                .frame(width: 22, height: height)
+                .background(
+                    RoundedRectangle(cornerRadius: height * 0.3, style: .continuous)
+                        .fill(isOn ? fill : AnyShapeStyle(Color.white.opacity(0.06)))
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The pin every row carries. It belongs to the project, so all the rows of one show the same.
+struct PinToggle: View {
+    let folder: String
+    let project: String
+    @ObservedObject var store: Store
+    var height: CGFloat = 20
+
+    var body: some View {
+        let pinned = store.isPinned(folder)
+        RowToggle(isOn: pinned, on: "pin.fill", off: "pin", fill: AnyShapeStyle(Brand.violet),
+                  label: (pinned ? "Unpin " : "Pin ") + project, height: height) { store.setPinned(!pinned, folder) }
+        .help(pinned ? "\(project) is pinned: it stays in the sidebar when it is closed. Click to unpin."
+                     : "Pin \(project): keep it in the sidebar when it is closed")
+    }
+}
+
 /// The menu item that pins a project or lets it go.
 struct PinButton: View {
     let folder: String
@@ -767,7 +842,7 @@ struct PinnedRow: View {
     var body: some View {
         let missing = store.isMissing(pin.path)
         HStack(spacing: 10) {
-            Image(systemName: missing ? "questionmark.folder" : "pin.fill")
+            Image(systemName: missing ? "questionmark.folder" : (latest == nil ? "plus" : "arrow.counterclockwise"))
                 .font(.system(size: 10.5, weight: .bold))
                 .foregroundStyle(.white.opacity(missing ? 0.5 : 0.95))
                 .frame(width: 25, height: 25)
@@ -792,16 +867,15 @@ struct PinnedRow: View {
             }
             if hovering && !missing {
                 rowButton("plus", "Start a fresh session here instead") { store.newSession(in: URL(fileURLWithPath: pin.path)) }
-                rowButton("pin.slash", "Unpin") { store.setPinned(false, pin.path) }
             }
+            PinToggle(folder: pin.path, project: pin.name, store: store)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(hovering ? 0.09 : 0.045)))
         .opacity(missing ? 0.6 : 1)
-        .contentShape(Rectangle())
+        .onRowClick { if !missing { store.open(pin: pin) } }
         .onHover { hovering = $0 }
-        .onTapGesture { if !missing { store.open(pin: pin) } }
         .help((latest == nil ? "Click to start a session here" : "Click to pick the last conversation back up") + "\n" + pin.path)
         .contextMenu {
             if latest != nil { Button("Pick Up the Last Conversation") { store.open(pin: pin) }.disabled(missing) }
@@ -856,19 +930,8 @@ struct ClosedRow: View {
                 HStack(spacing: 4) {
                     Text(past.project).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 2)
-                    if hovering && !missing && !store.isPinned(past.folder.path) {
-                        Button { store.setPinned(true, past.folder.path) } label: {
-                            Image(systemName: "pin").font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .frame(width: 22, height: 13)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Pin \(past.project), so it is always here")
-                    } else {
-                        Text(past.closedAgo(now: store.now))
-                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.4))
-                    }
+                    Text(past.closedAgo(now: store.now))
+                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.4))
                 }
                 Text(missing ? "Folder not found" : (past.title.isEmpty ? "Untitled conversation" : past.title))
                     .font(.system(size: 10.5))
@@ -886,6 +949,9 @@ struct ClosedRow: View {
                 .buttonStyle(.plain)
                 .help("Read what Claude said when it put this session away")
             }
+            if !missing || store.isPinned(past.folder.path) {
+                PinToggle(folder: past.folder.path, project: past.project, store: store)
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
@@ -894,9 +960,8 @@ struct ClosedRow: View {
                 .fill(Color.white.opacity(hovering ? 0.07 : 0.02))
         )
         .opacity(missing ? 0.6 : 0.92)
-        .contentShape(Rectangle())
+        .onRowClick { if !missing { store.reopen(past) } }
         .onHover { hovering = $0 }
-        .onTapGesture { if !missing { store.reopen(past) } }
         .help(tooltip(missing: missing))
         .contextMenu {
             Button("Reopen (pick the conversation back up)") { store.reopen(past) }.disabled(missing)

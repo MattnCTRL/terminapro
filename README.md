@@ -50,8 +50,9 @@ Each row is one Terminal tab.
   puts the session away and then closes it; see "Shutting down" below. The button turns
   orange after 12 hours running (red at 24), or after 3 hours waiting on you. A session
   with nothing in it, or a plain shell, gets a Close button once it is that old.
-- **Pinned.** Projects you keep coming back to. Pin one from a closed row or from the
-  right-click menu and it stays in the sidebar for good. One click picks its last
+- **Pin.** Click the pin on any row to keep that project in the sidebar for good. It turns
+  solid violet. The pin belongs to the project's folder, not to one conversation.
+- **Pinned.** Where your pinned projects wait while they are closed. One click picks the last
   conversation back up; the plus starts a fresh one. While a pinned project is open it has
   its ordinary row instead.
 - **Recently closed.** Under the open sessions. One click reopens a closed session where
