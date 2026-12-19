@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.stageFill) private var stageFill = false
     @AppStorage(Prefs.alwaysVisible) private var alwaysVisible = false
     @AppStorage(Prefs.minimizeOthers) private var minimizeOthers = true
+    @AppStorage(Prefs.keepBusyUp) private var keepBusyUp = true
     @AppStorage(Prefs.sessionCommand) private var sessionCommand = ""
     @AppStorage(Prefs.putAwayPhrase) private var putAwayPhrase = ""
     @AppStorage(Prefs.doneMarker) private var doneMarker = ""
@@ -33,6 +34,8 @@ struct SettingsView: View {
             }
             Section("Windows") {
                 Toggle("Minimize the other sessions when I pick one (locked ones stay)", isOn: $minimizeOthers)
+                Toggle("Leave the ones still working up, behind it", isOn: $keepBusyUp)
+                    .disabled(!minimizeOthers)
                 Toggle("Move the session I jump to onto one shared spot", isOn: $stageLayout)
                 Toggle("Let that spot fill the whole screen", isOn: $stageFill)
                     .disabled(!stageLayout)

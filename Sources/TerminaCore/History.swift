@@ -98,6 +98,10 @@ public struct History: Codable, Equatable, Sendable {
     public var sessions: [PastSession]
     /// Folders sessions were started in, most recent first.
     public var folders: [FolderRef]
+    /// The look chosen for a project's windows.
+    public var styles: [ProjectStyle]
+    /// Projects kept in the sidebar whether or not they are open, in the order they were pinned.
+    public var pins: [FolderRef]
 
     public static let sessionLimit = 60
     public static let folderLimit = 12
@@ -107,9 +111,54 @@ public struct History: Codable, Equatable, Sendable {
     /// Sessions that vanished within this many seconds of each other went down together.
     public static let batchWindow: TimeInterval = 20
 
-    public init(sessions: [PastSession] = [], folders: [FolderRef] = []) {
+    public init(sessions: [PastSession] = [], folders: [FolderRef] = [], styles: [ProjectStyle] = [],
+                pins: [FolderRef] = []) {
         self.sessions = sessions
         self.folders = folders
+        self.styles = styles
+        self.pins = pins
+    }
+
+    /// Files saved before 0.4 have no styles or pins.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try c.decode([PastSession].self, forKey: .sessions)
+        folders = try c.decode([FolderRef].self, forKey: .folders)
+        styles = try c.decodeIfPresent([ProjectStyle].self, forKey: .styles) ?? []
+        pins = try c.decodeIfPresent([FolderRef].self, forKey: .pins) ?? []
+    }
+
+    public func isPinned(_ folder: String) -> Bool { pins.contains { $0.path == folder } }
+
+    public mutating func setPinned(_ pinned: Bool, _ folder: String,
+                                   bookmark: (String) -> Data? = FolderResolver.bookmark) {
+        guard pinned != isPinned(folder) else { return }
+        if pinned { pins.append(FolderRef(path: folder, bookmark: bookmark(folder))) } else { pins.removeAll { $0.path == folder } }
+    }
+
+    /// The conversation a project was last left in.
+    public func latest(in folder: String) -> PastSession? {
+        sessions.filter { $0.closedAt != nil && $0.folder.path == folder }.max { $0.closedAt! < $1.closedAt! }
+    }
+
+    /// The last conversation of every pinned project. These outlive the limit and the clearing
+    /// of the closed list, so a pin always has something to go back to.
+    private var keptForPins: Set<String> { Set(pins.compactMap { latest(in: $0.path)?.id }) }
+
+    public func style(for folder: String) -> StyleChoice? {
+        styles.first { $0.folder.path == folder }?.choice
+    }
+
+    /// Nil goes back to the person's own Terminal look.
+    public mutating func setStyle(_ choice: StyleChoice?, for folder: String,
+                                  bookmark: (String) -> Data? = FolderResolver.bookmark) {
+        styles.removeAll { $0.folder.path == folder }
+        if let choice { styles.append(ProjectStyle(folder: FolderRef(path: folder, bookmark: bookmark(folder)), choice: choice)) }
+    }
+
+    /// Every folder that is followed when it moves.
+    public var followedFolders: [FolderRef] {
+        folders + sessions.filter { $0.closedAt != nil }.map(\.folder) + styles.map(\.folder) + pins
     }
 
     /// Takes in one scan. Returns true when something worth saving changed.
@@ -154,6 +203,7 @@ public struct History: Codable, Equatable, Sendable {
         if sessions.count > History.sessionLimit {
             let closed = sessions.filter { $0.closedAt != nil }.sorted { $0.closedAt! > $1.closedAt! }
             let drop = Set(closed.dropFirst(max(0, History.sessionLimit - (sessions.count - closed.count))).map(\.id))
+                .subtracting(keptForPins)
             sessions.removeAll { drop.contains($0.id) }
         }
         return changed
@@ -186,7 +236,8 @@ public struct History: Codable, Equatable, Sendable {
     }
 
     public mutating func clearClosed() {
-        sessions.removeAll { $0.closedAt != nil }
+        let keep = keptForPins
+        sessions.removeAll { $0.closedAt != nil && !keep.contains($0.id) }
     }
 
     public mutating func markPutAway(id: String, report: String?) {
@@ -219,6 +270,14 @@ public struct History: Codable, Equatable, Sendable {
         for i in folders.indices { follow(&folders[i]) }
         // Open sessions are left alone: Claude reports the folder it was started in.
         for i in sessions.indices where sessions[i].closedAt != nil { follow(&sessions[i].folder) }
+        // Nor is the look or the pin of a folder with one open, or that session would lose it.
+        let open = Set(sessions.filter { $0.closedAt == nil }.map(\.folder.path))
+        for i in styles.indices where !open.contains(styles[i].folder.path) { follow(&styles[i].folder) }
+        var styled = Set<String>()
+        styles = styles.filter { styled.insert($0.folder.path).inserted }
+        for i in pins.indices where !open.contains(pins[i].path) { follow(&pins[i]) }
+        var pinned = Set<String>()
+        pins = pins.filter { pinned.insert($0.path).inserted }
         var seen = Set<String>()
         let unique = folders.filter { seen.insert($0.path).inserted }
         if unique.count != folders.count {

@@ -9,6 +9,7 @@ struct NewSessionView: View {
     @State private var folder: String
     @State private var options: LaunchOptions
     @State private var customModel = false
+    @State private var style: StyleChoice?
 
     init(store: Store, close: @escaping () -> Void) {
         self.store = store
@@ -20,7 +21,9 @@ struct NewSessionView: View {
         }
         _options = State(initialValue: saved)
         _customModel = State(initialValue: !saved.model.isEmpty && !LaunchOptions.models.contains(saved.model))
-        _folder = State(initialValue: store.suggestedFolders.first ?? NSHomeDirectory())
+        let first = store.suggestedFolders.first ?? NSHomeDirectory()
+        _folder = State(initialValue: first)
+        _style = State(initialValue: store.style(for: first))
     }
 
     var body: some View {
@@ -52,7 +55,10 @@ struct NewSessionView: View {
                         }
                         .fixedSize()
                     }
+                    Picker("Window style", selection: $style) { StyleOptions(store: store) }
+                        .help("Kept for this project: its other sessions change too, and later ones open with it")
                 }
+                .onChange(of: folder) { _, now in style = store.style(for: now) }
                 Section("Claude") {
                     Picker("Model", selection: modelSelection) {
                         Text("Default").tag("")
@@ -135,6 +141,7 @@ struct NewSessionView: View {
         if let data = try? JSONEncoder().encode(remembered) {
             UserDefaults.standard.set(data, forKey: Prefs.lastLaunchOptions)
         }
+        store.setStyle(style, for: folder)
         store.newSession(in: URL(fileURLWithPath: folder), command: options.command)
         close()
     }

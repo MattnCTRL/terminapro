@@ -181,9 +181,17 @@ public enum TerminalBridge {
         return nil
     }
 
-    /// Opens a new window in `directory` and runs `command` there.
+    /// Opens a new window in `directory` and runs `command` there. `profile` is the Terminal
+    /// profile it should have; nil for the usual one.
     public static func newSession(directory: String, command: String, stage: StageFrame?,
-                                  minimize: [Int] = []) throws {
+                                  minimize: [Int] = [], profile: String? = nil) throws {
+        let dress = profile.map {
+            """
+                    try
+                        set current settings of t to settings set \(quoted($0))
+                    end try
+            """
+        } ?? ""
         let line = "cd " + shellQuoted(directory) + (command.isEmpty ? "" : " && " + command)
         if let id = openWindow(directory: directory) {
             let move = stage.map { "set bounds of window id \(id) to \($0.literal)" } ?? ""
@@ -195,6 +203,7 @@ public enum TerminalBridge {
                     if not (busy of t) then exit repeat
                     delay 0.1
                 end repeat
+            \(dress)
                 do script \(quoted(line)) in t
                 \(move)
                 set frontmost of window id \(id) to true
@@ -209,12 +218,95 @@ public enum TerminalBridge {
         let move = stage.map { "set bounds of front window to \($0.literal)" } ?? ""
         _ = try run("""
         tell application "Terminal"
-            do script \(quoted(line))
+            set t to do script \(quoted(line))
+        \(dress)
             \(move)
             activate
         \(minimizeLines(minimize))
         end tell
         """)
+    }
+
+    // MARK: Profiles
+
+    /// The profiles in Terminal's settings, by name.
+    public static func profiles() throws -> [String] {
+        guard isTerminalRunning else { return [] }
+        return try run("""
+        set AppleScript's text item delimiters to linefeed
+        tell application "Terminal" to set found to name of every settings set
+        return found as text
+        """).split(separator: "\n").map(String.init)
+    }
+
+    /// Puts a tab on another profile and keeps its window the size it was. Nil stands for
+    /// the profile Terminal opens new windows with, which is also where a tab ends up if
+    /// the named one has been deleted. Returns the profile the tab had.
+    @discardableResult
+    public static func setProfile(_ name: String?, windowID: Int, tty: String) throws -> String {
+        let change = name.map {
+            """
+                            try
+                                set current settings of t to settings set \(quoted($0))
+                            on error
+                                set current settings of t to default settings
+                            end try
+            """
+        } ?? "                set current settings of t to default settings"
+        return try run("""
+        tell application "Terminal"
+            set w to window id \(windowID)
+            repeat with t in tabs of w
+                if tty of t is \(quoted("/dev/" + tty)) then
+                    set had to name of current settings of t
+                    set b to bounds of w
+        \(change)
+                    if bounds of w is not b then set bounds of w to b
+                    return had
+                end if
+            end repeat
+        end tell
+        error "That session is no longer open."
+        """)
+    }
+
+    /// Adds a profile file to Terminal's settings, replacing the profile of that name. Tabs
+    /// that were using the old one fall back to the default.
+    ///
+    /// Terminal only takes a profile in by opening a window with it, so one appears for a
+    /// moment and is closed again.
+    static func importProfile(_ file: URL, name: String) throws {
+        _ = try run("""
+        tell application "Terminal"
+            if exists settings set \(quoted(name)) then delete settings set \(quoted(name))
+        end tell
+        """)
+        let before = windowIDs()
+        let open = Process()
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        open.arguments = ["-g", "-a", "Terminal", file.path]
+        open.standardOutput = FileHandle.nullDevice
+        open.standardError = FileHandle.nullDevice
+        try open.run()
+        open.waitUntilExit()
+        for _ in 0..<40 {
+            usleep(100_000)
+            guard let made = windowIDs().first(where: { !before.contains($0) }) else { continue }
+            let back = before.first.map { "try\nset frontmost of window id \($0) to true\nend try" } ?? ""
+            _ = try run("""
+            tell application "Terminal"
+                \(back)
+                repeat 40 times
+                    if not (busy of selected tab of window id \(made)) then exit repeat
+                    delay 0.1
+                end repeat
+                close window id \(made)
+            end tell
+            """)
+            guard try profiles().contains(name) else { break }
+            return
+        }
+        throw BridgeError.failed("Terminal did not take the style \(name).")
     }
 
     /// Asks Terminal to close a window. Terminal shows its own confirmation if something is running.

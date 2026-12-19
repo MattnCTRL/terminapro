@@ -43,13 +43,22 @@ Each row is one Terminal tab.
 - **Project and task.** The folder name, and Claude's name for the task.
 - **Time.** How long the session has been running. "Your turn · 2h" is how long Claude
   has been waiting.
+- **Palette.** Click it to give the project's windows a style; see "Window styles" below.
+  A project that has one shows it in miniature.
 - **Lock.** Click the padlock to keep that window open when you pick another session.
 - **Shut down.** On every Claude session that has had something asked in it. One click
   puts the session away and then closes it; see "Shutting down" below. The button turns
   orange after 12 hours running (red at 24), or after 3 hours waiting on you. A session
   with nothing in it, or a plain shell, gets a Close button once it is that old.
+- **Pinned.** Projects you keep coming back to. Pin one from a closed row or from the
+  right-click menu and it stays in the sidebar for good. One click picks its last
+  conversation back up; the plus starts a fresh one. While a pinned project is open it has
+  its ordinary row instead.
 - **Recently closed.** Under the open sessions. One click reopens a closed session where
   it left off.
+
+If another app keeps a bar under the menu bar, such as a clock strip, the sidebar and the
+session windows sit below it.
 
 The sidebar shows whenever Terminal is in front. The menu bar item shows the session
 count, and turns orange with a second number when sessions are overdue.
@@ -61,9 +70,46 @@ it did is written to `~/Library/Logs/TerminaPro/app.log`.
 
 ## One session at a time
 
-Picking a session brings its window to one shared spot beside the sidebar and minimizes
-the others. Nothing is closed. A locked session is never minimized this way, so lock the
-ones you want side by side. Both behaviours can be turned off in Settings.
+Picking a session brings its window to one shared spot beside the sidebar, on top, and
+minimizes the others. Nothing is closed. Sessions that are still working stay up behind it,
+and are minimized the next time you pick one after they have finished. A locked session is
+never minimized this way, so lock the ones you want side by side. All of this can be turned
+off in Settings.
+
+A window on the shared spot is 750 points wide, about 105 columns at the usual font size.
+Settings can let it fill the rest of the screen instead.
+
+## Window styles
+
+Give each project its own look and you can tell its windows apart at a glance. Click the
+palette beside the project's name. Every session open in that folder changes at once, and
+later ones open with it. The choice follows the folder if it is moved or renamed.
+
+| Nublear | Artwork |
+| --- | --- |
+| TerminaPro: violet and pink, with the mark | Midnight: a star field, and one constellation |
+| Nublear: the N, in orbit | Blueprint: a drafting sheet |
+| Nublear Gaming: an arcade in pixels | Circuit: board traces around a chip |
+| NubSec: the shield, on a radar over a hex dump | Contour: a survey map of nowhere |
+| Stratum: layers, pulled apart | Pulsar: stacked radio pulses |
+| Tensor Garden: a plant grown from a rule | Synthwave: a low sun over a neon grid |
+| | Phosphor: an old green tube |
+| | Julia: a Julia set in embers |
+| | Ink: plain black, no artwork |
+
+There are no image files behind these: TerminaPro draws them on your Mac. Nothing in the
+artwork is bright enough to get in the way of text, and a test checks that on every pixel.
+Every style is made for light text on dark, so set Claude Code to a dark theme (`/theme`).
+
+Your own Terminal profiles are in the same menu. "Terminal default" goes back to what the
+window had before.
+
+A style becomes a profile in Terminal's settings the first time you use it, with your own
+font. Terminal opens a window for a moment when it takes a profile in.
+
+    TerminaPro --style 3 "Nublear Gaming"     set the style of session 3's project
+    TerminaPro --style 3 default              clear it
+    TerminaPro --draw-styles <folder>         write the artwork out as images
 
 ## Shutting down
 

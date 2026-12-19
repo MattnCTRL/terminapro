@@ -104,7 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self, selector: #selector(toggleLauncher), name: AppDelegate.launcherRequested, object: nil)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(rebuildPanel), name: AppDelegate.rebuildRequested, object: nil)
-        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.rescueStrandedPanel() }
+        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+            self?.rescueStrandedPanel()
+            self?.followTopBar()
+        }
         RunLoop.main.add(t, forMode: .common)
         watchdog = t
 
@@ -157,10 +160,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         layoutPanel(animated: false)
     }
 
+    /// The part of the screen the sidebar and the session windows share: clear of the menu
+    /// bar, the Dock, and any bar another app keeps under the menu bar.
+    private var usableFrame: NSRect? {
+        guard let screen else { return nil }
+        var usable = screen.visibleFrame
+        let full = screen.frame
+        usable.size.height -= TopBar.depth(
+            screen: CGRect(x: full.minX, y: 0, width: full.width, height: full.height),
+            menuBarBottom: full.maxY - usable.maxY,
+            windows: ListedWindow.onScreen(),
+            excluding: Int(ProcessInfo.processInfo.processIdentifier))
+        return usable
+    }
+
+    private var panelFrame: NSRect? {
+        usableFrame.map { NSRect(x: $0.minX, y: $0.minY, width: sidebarWidth, height: $0.height) }
+    }
+
     private func layoutPanel(animated: Bool) {
-        guard let visible = screen?.visibleFrame else { return }
-        let frame = NSRect(x: visible.minX, y: visible.minY, width: sidebarWidth, height: visible.height)
+        guard let frame = panelFrame else { return }
         panel.setFrame(frame, display: true, animate: animated)
+    }
+
+    /// Nothing announces another app's bar coming or going, so the sidebar checks.
+    private func followTopBar() {
+        guard shouldShowPanel, screenIsInUse, let frame = panelFrame, frame != panel.frame else { return }
+        panel.setFrame(frame, display: true)
     }
 
     /// A screen was added, removed or rearranged. The window server can leave the old
@@ -194,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if shouldShowPanel {
+            followTopBar()
             panel.orderFrontRegardless()
         } else {
             panel.orderOut(nil)
@@ -274,15 +301,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateVisibility()
     }
 
-    /// The one spot session windows share: beside the sidebar, full height.
+    /// The one spot session windows share: beside the sidebar, full height, and no wider
+    /// than `Layout.stageWidth` unless the settings let it fill the screen.
     private func stageFrame() -> StageFrame? {
-        guard let screen else { return nil }
-        let visible = screen.visibleFrame
+        guard let screen, let visible = usableFrame else { return nil }
         let full = screen.frame
         let gap: CGFloat = 8
         let left = visible.minX + sidebarWidth + gap
         var width = visible.maxX - left - gap
-        if !UserDefaults.standard.bool(forKey: Prefs.stageFill) { width = min(width, 1500) }
+        if !UserDefaults.standard.bool(forKey: Prefs.stageFill) { width = min(width, Layout.stageWidth) }
         return StageFrame(left: Int(left), top: Int(full.maxY - visible.maxY + gap),
                           right: Int(left + width), bottom: Int(full.maxY - visible.minY - gap))
     }
@@ -523,6 +550,36 @@ for flag in ["--shutdown", "--cancel-shutdown"] {
         exit(1)
     }
 }
+// `--pin <folder>` and `--unpin <folder>` do what the pin in the sidebar does.
+for action in ["pin", "unpin"] {
+    guard let i = CommandLine.arguments.firstIndex(of: "--" + action) else { continue }
+    guard CommandLine.arguments.count > i + 1 else {
+        FileHandle.standardError.write(Data("usage: TerminaPro --\(action) <folder>\n".utf8))
+        exit(2)
+    }
+    let folder = URL(fileURLWithPath: CommandLine.arguments[i + 1]).standardizedFileURL.path
+    DistributedNotificationCenter.default().postNotificationName(
+        Store.commandRequested, object: "\(action):\(folder)", deliverImmediately: true)
+    exit(0)
+}
+// `--style <session number> <name>` sets the look of that session's project. "default" clears it.
+if let i = CommandLine.arguments.firstIndex(of: "--style") {
+    guard CommandLine.arguments.count > i + 2, let slot = Int(CommandLine.arguments[i + 1]) else {
+        let names = TerminalStyle.builtIn.map(\.name).joined(separator: ", ")
+        FileHandle.standardError.write(Data("usage: TerminaPro --style <session number> <name>\nnames: \(names), default, or a Terminal profile\n".utf8))
+        exit(2)
+    }
+    Prefs.registerDefaults()
+    do {
+        let tty = try Store().tty(forSlot: slot)
+        DistributedNotificationCenter.default().postNotificationName(
+            Store.commandRequested, object: "style:\(tty):\(CommandLine.arguments[i + 2])", deliverImmediately: true)
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("style failed: \(error)\n".utf8))
+        exit(1)
+    }
+}
 if CommandLine.arguments.contains("--shutdown-all") {
     DistributedNotificationCenter.default().postNotificationName(
         Store.commandRequested, object: "shutdown-all:", deliverImmediately: true)
@@ -583,6 +640,23 @@ if CommandLine.arguments.contains("--rebuild-sidebar") {
     DistributedNotificationCenter.default().postNotificationName(AppDelegate.rebuildRequested, object: nil,
                                                                  deliverImmediately: true)
     exit(0)
+}
+// `--draw-styles <folder>` writes the artwork of every built-in style there, to look at.
+if let i = CommandLine.arguments.firstIndex(of: "--draw-styles") {
+    guard CommandLine.arguments.count > i + 1 else {
+        FileHandle.standardError.write(Data("usage: TerminaPro --draw-styles <folder>\n".utf8))
+        exit(2)
+    }
+    let folder = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+    do {
+        for style in TerminalStyle.builtIn {
+            try StyleArt.write(style, to: folder.appendingPathComponent(style.id + ".png"))
+        }
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("drawing failed: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
 }
 if CommandLine.arguments.contains("--launcher") {
     DistributedNotificationCenter.default().postNotificationName(AppDelegate.launcherRequested, object: nil,

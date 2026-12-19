@@ -14,6 +14,9 @@ enum Prefs {
     static let collapsed = "collapsed"
     static let slots = "slots"
     static let minimizeOthers = "minimizeOthers"
+    static let keepBusyUp = "keepBusyUp"
+    static let appliedStyles = "appliedStyles"
+    static let styleStamps = "styleStamps"
     static let locked = "lockedSessions"
     static let recentFolders = "recentFolders"
     static let lastLaunchOptions = "lastLaunchOptions"
@@ -33,6 +36,7 @@ enum Prefs {
             putAwayPhrase: "let's put things away",
             collapsed: false,
             minimizeOthers: true,
+            keepBusyUp: true,
             doneMarker: "Everything is put away",
             showClosed: true,
         ])
@@ -130,6 +134,21 @@ final class Store: NSObject, ObservableObject {
     /// When a tab with a shutdown in progress dropped out of Terminal's list.
     private var goneSince: [String: Date] = [:]
 
+    /// The profiles in Terminal's settings that TerminaPro did not put there.
+    @Published private(set) var terminalProfiles: [String] = []
+    /// What has been done to each open tab's look, keyed by tty.
+    private var applied: [String: AppliedStyle] = Store.savedStyles() {
+        didSet {
+            guard applied != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(applied), forKey: Prefs.appliedStyles)
+        }
+    }
+
+    private static func savedStyles() -> [String: AppliedStyle] {
+        guard let data = UserDefaults.standard.data(forKey: Prefs.appliedStyles) else { return [:] }
+        return (try? JSONDecoder().decode([String: AppliedStyle].self, from: data)) ?? [:]
+    }
+
     private static func savedShutdowns() -> [String: ShutdownState] {
         guard let data = UserDefaults.standard.data(forKey: Prefs.shutdowns),
               var saved = try? JSONDecoder().decode([String: ShutdownState].self, from: data) else { return [:] }
@@ -203,6 +222,19 @@ final class Store: NSObject, ObservableObject {
                 if let s = self.sessions.first(where: { $0.tty == argument }) { self.cancelShutdown(s) }
             case "shutdown-all":
                 self.shutDownAll()
+            case "pin", "unpin":
+                self.setPinned(action == "pin", argument)
+            case "style":
+                // "tty:name"
+                let parts = argument.split(separator: ":", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let folder = self.sessions.first(where: { $0.tty == parts[0] })?.cwd else { return }
+                if parts[1].lowercased() == "default" {
+                    self.setStyle(nil, for: folder)
+                } else if let choice = StyleChoice.find(parts[1], profiles: self.terminalProfiles) {
+                    self.setStyle(choice, for: folder)
+                } else {
+                    self.notice = "There is no style called \(parts[1])."
+                }
             case "reopen":
                 if let past = self.history.sessions.first(where: { $0.id.hasPrefix(argument) }) { self.reopen(past) }
             default:
@@ -226,6 +258,7 @@ final class Store: NSObject, ObservableObject {
             self, selector: #selector(defaultsChanged), name: Store.locksChanged, object: nil)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(commandArrived(_:)), name: Store.commandRequested, object: nil)
+        forgetStaleStyles()
         refresh()
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(t, forMode: .common)
@@ -274,6 +307,7 @@ final class Store: NSObject, ObservableObject {
                     if !self.locked.isSubset(of: live) { self.locked.formIntersection(live) }
                     self.remember(found)
                     self.advanceShutdowns(found)
+                    self.dress(found)
                 case .failure(.notAuthorized):
                     self.needsPermission = true
                 case .failure(.timedOut):
@@ -310,13 +344,11 @@ final class Store: NSObject, ObservableObject {
         if locked.contains(s.tty) { locked.remove(s.tty) } else { locked.insert(s.tty) }
     }
 
-    /// The windows to minimize when `target` is chosen: every other one that is not locked.
-    /// A window with several tabs stays open if any of its tabs is locked.
+    /// The windows to minimize when `target` is chosen.
     func windowsToMinimize(choosing target: Int?) -> [Int] {
         guard UserDefaults.standard.bool(forKey: Prefs.minimizeOthers) else { return [] }
-        let keep = Set(sessions.filter { locked.contains($0.tty) }.map(\.windowID))
-        let candidates = sessions.filter { $0.windowID != target && !keep.contains($0.windowID) && !$0.miniaturized }
-        return Array(Set(candidates.map(\.windowID))).sorted()
+        return WindowPlan.toMinimize(sessions, choosing: target, locked: locked,
+                                     keepBusy: UserDefaults.standard.bool(forKey: Prefs.keepBusyUp))
     }
 
     func jump(_ s: Session) {
@@ -559,6 +591,87 @@ final class Store: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Styles
+
+    static var stylesFolder: URL { HistoryFile.url.deletingLastPathComponent().appendingPathComponent("styles") }
+
+    func style(for folder: String?) -> StyleChoice? { folder.flatMap { history.style(for: $0) } }
+
+    /// Sets the look of a project. Every session open in that folder changes at once, and
+    /// later ones open with it.
+    func setStyle(_ choice: StyleChoice?, for folder: String) {
+        guard history.style(for: folder) != choice else { return }
+        history.setStyle(choice, for: folder)
+        saveHistory()
+        dress(sessions)
+    }
+
+    /// Gives each open session the look chosen for its folder, where it does not have it yet.
+    private func dress(_ found: [Session]) {
+        let live = Set(found.map(\.tty))
+        if !Set(applied.keys).isSubset(of: live) { applied = applied.filter { live.contains($0.key) } }
+        for s in found {
+            // Without a folder there is nothing to go by, so the tab keeps what it has.
+            guard let folder = s.cwd else { continue }
+            let before = applied[s.tty].flatMap { $0.windowID == s.windowID ? $0 : nil }
+            let wanted = style(for: folder)
+            guard let step = Restyle.from(before, to: wanted) else { continue }
+            applied[s.tty] = wanted.map { AppliedStyle(windowID: s.windowID, choice: $0, original: before?.original) }
+            queue.async {
+                do {
+                    var target: String?
+                    if case .profile(let name) = step { target = name }
+                    if let wanted { try self.install(wanted) }
+                    let had = try TerminalBridge.setProfile(target, windowID: s.windowID, tty: s.tty)
+                    guard before == nil, let wanted, had != target else { return }
+                    DispatchQueue.main.async {
+                        if self.applied[s.tty]?.choice == wanted { self.applied[s.tty]?.original = had }
+                    }
+                } catch {
+                    DispatchQueue.main.async { self.notice = "Could not style \(s.project). \(Store.describe(error))" }
+                }
+            }
+        }
+    }
+
+    /// Adds a built-in style to Terminal's profiles the first time it is used. Runs on `queue`.
+    private func install(_ choice: StyleChoice) throws {
+        guard case .builtIn(let id) = choice, let style = TerminalStyle.named(id) else { return }
+        let base = StyleProfile.personal()
+        let stamp = StyleProfile.stamp(base: base)
+        var stamps = UserDefaults.standard.dictionary(forKey: Prefs.styleStamps) as? [String: String] ?? [:]
+        let names = try TerminalBridge.profiles()
+        if stamps[id] == stamp && names.contains(style.profileName) { return }
+        try StyleProfile.install(style, in: Store.stylesFolder, base: base)
+        stamps[id] = stamp
+        UserDefaults.standard.set(stamps, forKey: Prefs.styleStamps)
+    }
+
+    /// After an update that redrew a style, or a change of font, the tabs wearing it are
+    /// taken as not styled yet, so the next scan installs it again and puts it back on.
+    private func forgetStaleStyles() {
+        let stamps = UserDefaults.standard.dictionary(forKey: Prefs.styleStamps) as? [String: String] ?? [:]
+        let current = StyleProfile.stamp(base: StyleProfile.personal())
+        applied = applied.filter { entry in
+            guard case .builtIn(let id) = entry.value.choice else { return true }
+            return stamps[id] == current
+        }
+    }
+
+    private func publishProfiles(_ names: [String]) {
+        let own = Set(TerminalStyle.builtIn.map(\.profileName))
+        let others = names.filter { !own.contains($0) }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        DispatchQueue.main.async { if others != self.terminalProfiles { self.terminalProfiles = others } }
+    }
+
+    /// The Terminal profile a new window in `folder` should open with. Runs on `queue`.
+    private func profileName(_ choice: StyleChoice?) -> String? {
+        guard let choice else { return nil }
+        // A session in the wrong colours is better than no session.
+        try? install(choice)
+        return choice.profileName
+    }
+
     // MARK: History
 
     private func saveHistory() {
@@ -576,8 +689,9 @@ final class Store: NSObject, ObservableObject {
     /// Finds every remembered folder again, off the main thread, and takes up any new paths.
     func followFolders() {
         pathsCheckedAt = Date()
-        let refs = history.folders + history.sessions.filter { $0.closedAt != nil }.map(\.folder)
+        let refs = history.followedFolders
         queue.async {
+            if let names = try? TerminalBridge.profiles() { self.publishProfiles(names) }
             var found: [String: FolderResolver.Resolution] = [:]
             var bookmarks: [String: Data] = [:]
             for ref in refs where found[ref.path] == nil {
@@ -604,7 +718,38 @@ final class Store: NSObject, ObservableObject {
     /// What a restart or a quit of Terminal took down together, if anything.
     var interruptedSessions: [PastSession] { history.interrupted(now: now) }
 
-    func isMissing(_ past: PastSession) -> Bool { missingFolders.contains(past.folder.path) }
+    func isMissing(_ past: PastSession) -> Bool { isMissing(past.folder.path) }
+    func isMissing(_ folder: String) -> Bool { missingFolders.contains(folder) }
+
+    // MARK: Pins
+
+    /// Pinned projects with nothing open in them. One that is open has its row above already.
+    var waitingPins: [FolderRef] {
+        let open = Set(sessions.compactMap(\.cwd))
+        return history.pins.filter { !open.contains($0.path) }
+    }
+
+    /// Closed sessions, without the ones a pinned row already leads back to.
+    var recentlyClosed: [PastSession] {
+        let pinned = Set(waitingPins.compactMap { history.latest(in: $0.path)?.id })
+        return closedSessions.filter { !pinned.contains($0.id) }
+    }
+
+    func isPinned(_ folder: String) -> Bool { history.isPinned(folder) }
+
+    func setPinned(_ pinned: Bool, _ folder: String) {
+        history.setPinned(pinned, folder)
+        saveHistory()
+    }
+
+    /// Picks a pinned project back up: its last conversation, or a fresh one if it has none.
+    func open(pin: FolderRef) {
+        if let past = history.latest(in: pin.path) {
+            reopen(past)
+        } else {
+            newSession(in: URL(fileURLWithPath: pin.path))
+        }
+    }
 
     /// Reopens a closed session: a new window in its folder, wherever that is now, with
     /// the same conversation resumed.
@@ -612,6 +757,7 @@ final class Store: NSObject, ObservableObject {
         let command = past.resumeCommand(base: defaultCommand)
         let stage = self.stage
         let minimize = windowsToMinimize(choosing: nil)
+        let style = self.style(for: past.folder.path)
         queue.async {
             do {
                 var directory = past.folder.path
@@ -621,7 +767,8 @@ final class Store: NSObject, ObservableObject {
                 case .missing:
                     throw BridgeError.failed("Its folder cannot be found: \(past.folder.path)")
                 }
-                try TerminalBridge.newSession(directory: directory, command: command, stage: stage, minimize: minimize)
+                try TerminalBridge.newSession(directory: directory, command: command, stage: stage, minimize: minimize,
+                                              profile: self.profileName(style))
             } catch {
                 DispatchQueue.main.async { self.notice = "Could not reopen \(past.project). \(Store.describe(error))" }
             }
@@ -667,8 +814,10 @@ final class Store: NSObject, ObservableObject {
         let minimize = windowsToMinimize(choosing: nil)
         history.noteFolder(directory.path)
         saveHistory()
+        let style = self.style(for: directory.path)
         perform {
-            try TerminalBridge.newSession(directory: directory.path, command: command, stage: stage, minimize: minimize)
+            try TerminalBridge.newSession(directory: directory.path, command: command, stage: stage, minimize: minimize,
+                                          profile: self.profileName(style))
         }
     }
 }

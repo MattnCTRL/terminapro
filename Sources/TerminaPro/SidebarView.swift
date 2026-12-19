@@ -4,6 +4,8 @@ import TerminaCore
 enum Layout {
     static let expandedWidth: CGFloat = 284
     static let collapsedWidth: CGFloat = 56
+    /// The widest a session window gets on the shared spot.
+    static let stageWidth: CGFloat = 750
 }
 
 /// TerminaPro's own colours. The violet-to-pink pair is the brand; it is kept clear of the
@@ -182,7 +184,7 @@ struct SidebarView: View {
                    button: ("Open Settings", actions.openAutomationSettings))
         } else if !store.hasScanned {
             notice("Looking for sessions…", nil, button: nil)
-        } else if store.sessions.isEmpty && (store.collapsed || store.closedSessions.isEmpty) {
+        } else if store.sessions.isEmpty && (store.collapsed || (store.closedSessions.isEmpty && store.waitingPins.isEmpty)) {
             notice("No Terminal sessions", "Start one with New Session below.", button: nil)
         } else {
             ScrollView(.vertical, showsIndicators: false) {
@@ -200,7 +202,10 @@ struct SidebarView: View {
                             SessionRow(session: session, health: store.health(session), store: store)
                         }
                     }
-                    if !store.collapsed { closedSection }
+                    if !store.collapsed {
+                        pinnedSection
+                        closedSection
+                    }
                 }
                 .padding(.horizontal, store.collapsed ? 8 : 8)
                 .padding(.vertical, 9)
@@ -209,9 +214,27 @@ struct SidebarView: View {
         }
     }
 
+    /// Projects the person keeps coming back to.
+    @ViewBuilder private var pinnedSection: some View {
+        let pins = store.waitingPins
+        if !pins.isEmpty {
+            HStack(spacing: 5) {
+                Image(systemName: "pin.fill").font(.system(size: 8, weight: .bold))
+                Text("PINNED").font(.system(size: 8.5, weight: .semibold)).tracking(1.4)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white.opacity(0.42))
+            .padding(.horizontal, 4)
+            .padding(.top, 12).padding(.bottom, 3)
+            ForEach(pins, id: \.path) { pin in
+                PinnedRow(pin: pin, latest: store.history.latest(in: pin.path), store: store)
+            }
+        }
+    }
+
     /// Sessions that have been closed, each one click from being open again.
     @ViewBuilder private var closedSection: some View {
-        let closed = store.closedSessions
+        let closed = store.recentlyClosed
         if !closed.isEmpty {
             Button { store.showClosed.toggle() } label: {
                 HStack(spacing: 5) {
@@ -499,6 +522,7 @@ struct SessionRow: View {
                             .foregroundStyle(.white.opacity(0.35))
                             .help("Minimized")
                     }
+                    if let folder = session.cwd { StyleButton(folder: folder, project: session.project, store: store) }
                     Spacer(minLength: 2)
                     if let up = session.uptime(now: store.now) {
                         Text(Format.duration(up))
@@ -696,6 +720,8 @@ struct SessionMenu: View {
         }
         Divider()
         if let cwd = session.cwd {
+            Menu("Window Style") { StyleChoices(folder: cwd, store: store) }
+            PinButton(folder: cwd, store: store)
             Button("New Session in This Folder") { store.newSession(in: URL(fileURLWithPath: cwd)) }
             Button("Show Folder in Finder") {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: cwd)
@@ -717,6 +743,94 @@ extension PastSession {
     func closedAgo(now: Date) -> String {
         let text = Format.duration(now.timeIntervalSince(closedAt ?? now))
         return text == "now" ? "just now" : text + " ago"
+    }
+}
+
+/// The menu item that pins a project or lets it go.
+struct PinButton: View {
+    let folder: String
+    @ObservedObject var store: Store
+
+    var body: some View {
+        let pinned = store.isPinned(folder)
+        Button(pinned ? "Unpin Project" : "Pin Project") { store.setPinned(!pinned, folder) }
+    }
+}
+
+/// A pinned project with nothing open in it. A click picks it back up.
+struct PinnedRow: View {
+    let pin: FolderRef
+    let latest: PastSession?
+    @ObservedObject var store: Store
+    @State private var hovering = false
+
+    var body: some View {
+        let missing = store.isMissing(pin.path)
+        HStack(spacing: 10) {
+            Image(systemName: missing ? "questionmark.folder" : "pin.fill")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(.white.opacity(missing ? 0.5 : 0.95))
+                .frame(width: 25, height: 25)
+                .background(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(hovering && !missing ? AnyShapeStyle(Brand.gradient) : AnyShapeStyle(Brand.violet.opacity(0.38)))
+                )
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(pin.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    StyleButton(folder: pin.path, project: pin.name, store: store)
+                    Spacer(minLength: 2)
+                    if let latest, !hovering {
+                        Text(latest.closedAgo(now: store.now))
+                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                Text(subtitle(missing: missing))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(missing ? Color.orange.opacity(0.8) : Color.white.opacity(0.5))
+                    .lineLimit(1)
+            }
+            if hovering && !missing {
+                rowButton("plus", "Start a fresh session here instead") { store.newSession(in: URL(fileURLWithPath: pin.path)) }
+                rowButton("pin.slash", "Unpin") { store.setPinned(false, pin.path) }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(hovering ? 0.09 : 0.045)))
+        .opacity(missing ? 0.6 : 1)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { if !missing { store.open(pin: pin) } }
+        .help((latest == nil ? "Click to start a session here" : "Click to pick the last conversation back up") + "\n" + pin.path)
+        .contextMenu {
+            if latest != nil { Button("Pick Up the Last Conversation") { store.open(pin: pin) }.disabled(missing) }
+            Button("New Session in This Folder") { store.newSession(in: URL(fileURLWithPath: pin.path)) }.disabled(missing)
+            Menu("Window Style") { StyleChoices(folder: pin.path, store: store) }
+            Divider()
+            Button("Show Folder in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: pin.path) }
+                .disabled(missing)
+            Divider()
+            PinButton(folder: pin.path, store: store)
+        }
+    }
+
+    private func subtitle(missing: Bool) -> String {
+        if missing { return "Folder not found" }
+        guard let latest else { return "No conversation yet" }
+        return latest.title.isEmpty ? "Untitled conversation" : latest.title
+    }
+
+    private func rowButton(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.75))
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.09)))
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 
@@ -742,8 +856,19 @@ struct ClosedRow: View {
                 HStack(spacing: 4) {
                     Text(past.project).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 2)
-                    Text(past.closedAgo(now: store.now))
-                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.4))
+                    if hovering && !missing && !store.isPinned(past.folder.path) {
+                        Button { store.setPinned(true, past.folder.path) } label: {
+                            Image(systemName: "pin").font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .frame(width: 22, height: 13)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Pin \(past.project), so it is always here")
+                    } else {
+                        Text(past.closedAgo(now: store.now))
+                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(.white.opacity(0.4))
+                    }
                 }
                 Text(missing ? "Folder not found" : (past.title.isEmpty ? "Untitled conversation" : past.title))
                     .font(.system(size: 10.5))
@@ -779,6 +904,7 @@ struct ClosedRow: View {
                 store.newSession(in: URL(fileURLWithPath: past.folder.path))
             }
             .disabled(missing)
+            PinButton(folder: past.folder.path, store: store)
             if past.report != nil {
                 Button("Read the Close-out Report") { showReport(past) }
             }
