@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
         store.stageProvider = { [weak self] in self?.stageFrame() }
+        store.edgeProvider = { [weak self] in self?.usableFrame.map { Int($0.maxX) } }
         buildPanel()
         buildStatusItem()
         registerHotKeys()

@@ -29,6 +29,54 @@ final class StyleTests: XCTestCase {
         XCTAssertEqual(WindowPlan.toMinimize(all, choosing: 1, locked: [], keepBusy: false), [2])
     }
 
+    // MARK: Fanning out
+
+    func testBusyWindowsKeepTheirPlacesAndTradeWithTheSpot() {
+        func busy(_ ids: [Int], idle: [Int] = []) -> [Session] {
+            (ids + idle).sorted().map { id in
+                var s = session("t\(id)", window: id, ids.contains(id) ? .working : .yourTurn)
+                s.slot = id
+                return s
+            }
+        }
+        func plan(_ all: [Session], _ target: Int?, _ previous: [Int], spot: Int?, locked: Set<String> = []) -> [Int] {
+            WindowPlan.beside(all, choosing: target, locked: locked, previous: previous, spot: spot)
+        }
+        let all = busy([1, 2, 3, 4])
+        XCTAssertEqual(plan(all, 1, [], spot: nil), [2, 3, 4])
+        XCTAssertEqual(plan(all, 3, [2, 3, 4], spot: 1), [2, 1, 4], "3 and 1 trade places")
+        XCTAssertEqual(plan(all, 1, [2, 1, 4], spot: 3), [2, 3, 4], "and back")
+        XCTAssertEqual(plan(all, 1, [2, 3, 4], spot: 1), [2, 3, 4], "choosing the same one again moves nothing")
+        XCTAssertEqual(plan(all, nil, [2, 3, 4], spot: 1), [2, 3, 4, 1], "a window about to open")
+        XCTAssertEqual(plan(busy([1, 2, 4], idle: [3]), 1, [2, 3, 4], spot: 1), [2, 4], "3 has finished")
+        XCTAssertEqual(plan(busy([2, 3, 4], idle: [1]), 3, [2, 3, 4], spot: 1), [2, 4], "the one on the spot was idle")
+        XCTAssertEqual(plan(all, 1, [], spot: nil, locked: ["t2"]), [3, 4], "locked ones are left alone")
+        XCTAssertEqual(plan(all, 2, [2, 3, 1], spot: nil), [4, 3, 1], "4 opened on the spot since, and trades with 2")
+    }
+
+    func testFramesFillTheRoomBesideTheSpot() {
+        let spot = StageFrame(left: 292, top: 60, right: 1042, bottom: 1361)
+        func frames(_ n: Int, right: Int = 2560) -> [StageFrame] { FanOut.frames(count: n, beside: spot, right: right) }
+        XCTAssertEqual(frames(0), [])
+        XCTAssertEqual(frames(1), [StageFrame(left: 1050, top: 60, right: 1800, bottom: 1361)])
+        XCTAssertEqual(frames(2), [StageFrame(left: 1050, top: 60, right: 1800, bottom: 1361),
+                                   StageFrame(left: 1808, top: 60, right: 2558, bottom: 1361)])
+        XCTAssertEqual(frames(3).map(\.left), [1050, 1808, 1808], "the far column splits first")
+        XCTAssertEqual(frames(9).count, 6, "no window is made too short to read")
+        for n in 1...9 {
+            let all = [spot] + frames(n)
+            for (i, a) in all.enumerated() {
+                XCTAssertTrue(a.right <= 2560 && a.bottom <= spot.bottom && a.bottom - a.top >= FanOut.shortest)
+                for b in all.dropFirst(i + 1) {
+                    XCTAssertTrue(a.right < b.left || b.right < a.left || a.bottom < b.top || b.bottom < a.top, "\(n): \(a) \(b)")
+                }
+            }
+        }
+        XCTAssertEqual(frames(2, right: 1728), [StageFrame(left: 1050, top: 60, right: 1728, bottom: 706),
+                                                StageFrame(left: 1050, top: 714, right: 1728, bottom: 1361)], "a laptop screen")
+        XCTAssertEqual(frames(2, right: 1400), [], "no room")
+    }
+
     // MARK: Choosing and undoing a look
 
     func testRestyle() {

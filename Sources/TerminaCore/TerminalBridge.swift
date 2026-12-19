@@ -88,9 +88,20 @@ public enum TerminalBridge {
         }.joined(separator: "\n")
     }
 
+    private static func placeLines(_ windows: [Int: StageFrame]) -> String {
+        windows.sorted { $0.key < $1.key }.map { id, frame in
+            """
+                try
+                    if bounds of window id \(id) is not \(frame.literal) then set bounds of window id \(id) to \(frame.literal)
+                end try
+            """
+        }.joined(separator: "\n")
+    }
+
     /// Brings one session to the front, optionally moving its window onto the stage, then
-    /// minimizes the windows listed in `minimize`.
-    public static func jump(windowID: Int, tty: String, stage: StageFrame?, minimize: [Int] = []) throws {
+    /// minimizes the windows listed in `minimize` and moves those in `place`.
+    public static func jump(windowID: Int, tty: String, stage: StageFrame?, minimize: [Int] = [],
+                            place: [Int: StageFrame] = [:]) throws {
         let move = stage.map { "set bounds of w to \($0.literal)" } ?? ""
         _ = try run("""
         tell application "Terminal"
@@ -101,6 +112,7 @@ public enum TerminalBridge {
             set frontmost of w to true
             activate
         \(minimizeLines(minimize.filter { $0 != windowID }))
+        \(placeLines(place))
         end tell
         """)
     }
@@ -184,7 +196,8 @@ public enum TerminalBridge {
     /// Opens a new window in `directory` and runs `command` there. `profile` is the Terminal
     /// profile it should have; nil for the usual one.
     public static func newSession(directory: String, command: String, stage: StageFrame?,
-                                  minimize: [Int] = [], profile: String? = nil) throws {
+                                  minimize: [Int] = [], place: [Int: StageFrame] = [:],
+                                  profile: String? = nil) throws {
         let dress = profile.map {
             """
                     try
@@ -209,6 +222,7 @@ public enum TerminalBridge {
                 set frontmost of window id \(id) to true
                 activate
             \(minimizeLines(minimize.filter { $0 != id }))
+            \(placeLines(place))
             end tell
             """)
             return
@@ -223,6 +237,7 @@ public enum TerminalBridge {
             \(move)
             activate
         \(minimizeLines(minimize))
+        \(placeLines(place))
         end tell
         """)
     }

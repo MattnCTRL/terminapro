@@ -15,6 +15,7 @@ enum Prefs {
     static let slots = "slots"
     static let minimizeOthers = "minimizeOthers"
     static let keepBusyUp = "keepBusyUp"
+    static let fanOut = "fanOut"
     static let appliedStyles = "appliedStyles"
     static let styleStamps = "styleStamps"
     static let locked = "lockedSessions"
@@ -37,6 +38,7 @@ enum Prefs {
             collapsed: false,
             minimizeOthers: true,
             keepBusyUp: true,
+            fanOut: true,
             doneMarker: "Everything is put away",
             showClosed: true,
         ])
@@ -123,6 +125,11 @@ final class Store: NSObject, ObservableObject {
 
     /// Where a jumped-to window should go. Supplied by the app, which knows the screen.
     var stageProvider: () -> StageFrame? = { nil }
+    /// The right edge of the screen the sidebar is on.
+    var edgeProvider: () -> Int? = { nil }
+    /// The window last put on the shared spot, and the ones laid out beside it.
+    private var spot: Int?
+    private var beside: [Int] = []
 
     private let queue = DispatchQueue(label: "terminapro.scan", qos: .utility)
     private let files = ClaudeFiles()
@@ -351,10 +358,30 @@ final class Store: NSObject, ObservableObject {
                                      keepBusy: UserDefaults.standard.bool(forKey: Prefs.keepBusyUp))
     }
 
+    /// Where the sessions still working go when `target` is chosen (nil for a window about to
+    /// open): beside the shared spot, or on it, behind the chosen one, when there is no room.
+    private func fanOut(choosing target: Int?, stage: StageFrame?) -> [Int: StageFrame] {
+        defer { spot = target }
+        let d = UserDefaults.standard
+        guard let stage, let edge = edgeProvider(),
+              [Prefs.minimizeOthers, Prefs.keepBusyUp, Prefs.fanOut].allSatisfy(d.bool(forKey:)) else {
+            beside = []
+            return [:]
+        }
+        beside = WindowPlan.beside(sessions, choosing: target, locked: locked, previous: beside, spot: spot)
+        let frames = FanOut.frames(count: beside.count, beside: stage, right: edge)
+        return Dictionary(uniqueKeysWithValues: beside.enumerated().map { i, window in
+            (window, i < frames.count ? frames[i] : stage)
+        })
+    }
+
     func jump(_ s: Session) {
         let stage = self.stage
         let minimize = windowsToMinimize(choosing: s.windowID)
-        perform { try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize) }
+        let place = fanOut(choosing: s.windowID, stage: stage)
+        perform {
+            try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize, place: place)
+        }
     }
 
     func jump(slot: Int) {
@@ -381,6 +408,8 @@ final class Store: NSObject, ObservableObject {
         guard let stage = stageProvider() else { return }
         let ids = Array(Set(sessions.map(\.windowID)))
         let front = sessions.first(where: \.isFront)
+        beside = []
+        spot = front?.windowID
         perform {
             try TerminalBridge.tidy(windowIDs: ids, stage: stage)
             if let front { try TerminalBridge.jump(windowID: front.windowID, tty: front.tty, stage: stage) }
@@ -401,9 +430,10 @@ final class Store: NSObject, ObservableObject {
         let stage = self.stage
         putAwaySent[s.tty] = Date()
         let minimize = windowsToMinimize(choosing: s.windowID)
+        let place = fanOut(choosing: s.windowID, stage: stage)
         perform {
             try TerminalBridge.submit(text: phrase, tty: s.tty)
-            try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize)
+            try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize, place: place)
         }
     }
 
@@ -434,13 +464,14 @@ final class Store: NSObject, ObservableObject {
         let phrase = putAwayPhrase
         let stage = self.stage
         let minimize = bringForward ? windowsToMinimize(choosing: s.windowID) : []
+        let place = bringForward ? fanOut(choosing: s.windowID, stage: stage) : [:]
         shutdowns[s.tty] = ShutdownState(sessionID: id, requestedAt: Date(), phrase: phrase,
                                          transcriptOffset: files.transcriptSize(sessionID: id))
         queue.async {
             do {
                 try TerminalBridge.submit(text: phrase, tty: s.tty)
                 if bringForward {
-                    try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize)
+                    try TerminalBridge.jump(windowID: s.windowID, tty: s.tty, stage: stage, minimize: minimize, place: place)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -757,6 +788,7 @@ final class Store: NSObject, ObservableObject {
         let command = past.resumeCommand(base: defaultCommand)
         let stage = self.stage
         let minimize = windowsToMinimize(choosing: nil)
+        let place = fanOut(choosing: nil, stage: stage)
         let style = self.style(for: past.folder.path)
         queue.async {
             do {
@@ -768,7 +800,7 @@ final class Store: NSObject, ObservableObject {
                     throw BridgeError.failed("Its folder cannot be found: \(past.folder.path)")
                 }
                 try TerminalBridge.newSession(directory: directory, command: command, stage: stage, minimize: minimize,
-                                              profile: self.profileName(style))
+                                              place: place, profile: self.profileName(style))
             } catch {
                 DispatchQueue.main.async { self.notice = "Could not reopen \(past.project). \(Store.describe(error))" }
             }
@@ -812,12 +844,13 @@ final class Store: NSObject, ObservableObject {
         let command = command ?? defaultCommand
         let stage = self.stage
         let minimize = windowsToMinimize(choosing: nil)
+        let place = fanOut(choosing: nil, stage: stage)
         history.noteFolder(directory.path)
         saveHistory()
         let style = self.style(for: directory.path)
         perform {
             try TerminalBridge.newSession(directory: directory.path, command: command, stage: stage, minimize: minimize,
-                                          profile: self.profileName(style))
+                                          place: place, profile: self.profileName(style))
         }
     }
 }

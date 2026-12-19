@@ -71,10 +71,15 @@ it did is written to `~/Library/Logs/TerminaPro/app.log`.
 ## One session at a time
 
 Picking a session brings its window to one shared spot beside the sidebar, on top, and
-minimizes the others. Nothing is closed. Sessions that are still working stay up behind it,
-and are minimized the next time you pick one after they have finished. A locked session is
-never minimized this way, so lock the ones you want side by side. All of this can be turned
-off in Settings.
+minimizes the others. Nothing is closed.
+
+Sessions that are still working stay up and fan out to the right of it, so you can watch
+them. Pick one and it trades places with the window on the spot. With more than fit side by
+side, the columns split into rows; with no room at all, they wait behind the spot. Windows
+only move when you pick a session, so one that finishes stays where it is until then.
+
+A locked session is never minimized or moved out of the way: it stays where you put it. All
+of this can be turned off in Settings.
 
 A window on the shared spot is 750 points wide, about 105 columns at the usual font size.
 Settings can let it fill the rest of the screen instead.
